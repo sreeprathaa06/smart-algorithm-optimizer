@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.env
+
+# Node
+node_modules/
+dist/
+
+# IDE
+.vscode/
+.idea/
+
+# Data and generated models
+data/*
+!data/README.md
+models/*
+!models/README.md
+
+# OS
+.DS_Store
+Thumbs.db
