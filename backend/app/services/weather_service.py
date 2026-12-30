@@ -1,5 +1,7 @@
 from collections import defaultdict
+from datetime import date, datetime, timedelta
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException
@@ -207,6 +209,156 @@ async def get_daily_weather_summary(latitude: float, longitude: float) -> dict:
         "success": True,
         "latitude": latitude,
         "longitude": longitude,
+        "units": WEATHER_UNITS,
+        "total_days": len(daily_summary),
+        "daily_data": daily_summary,
+    }
+
+
+async def get_weather_by_date(
+    latitude: float,
+    longitude: float,
+    selected_date: date,
+    days: int = 7,
+) -> dict:
+    """
+    Fetch daily average weather data for the selected date and the preceding
+    (days - 1) days (default: 7 days total = selected date + preceding 6 days).
+
+    Automatically chooses the Open-Meteo Forecast API for recent dates
+    (within the last 90 days) and the Archive API for older historical dates.
+    Future dates are rejected.
+    """
+    validate_coordinates(latitude, longitude)
+
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    if selected_date > today:
+        raise HTTPException(
+            status_code=400,
+            detail="selected_date cannot be in the future",
+        )
+
+    start_date = selected_date - timedelta(days=days - 1)
+
+    if selected_date >= today - timedelta(days=90):
+        url = "https://api.open-meteo.com/v1/forecast"
+        source = "forecast_api"
+    else:
+        url = "https://archive-api.open-meteo.com/v1/archive"
+        source = "historical_weather_api"
+
+    params = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "start_date": start_date.isoformat(),
+        "end_date": selected_date.isoformat(),
+        "hourly": (
+            "temperature_2m,"
+            "relative_humidity_2m,"
+            "pressure_msl,"
+            "wind_speed_10m"
+        ),
+        "temperature_unit": "celsius",
+        "wind_speed_unit": "kmh",
+        "timezone": "Asia/Kolkata",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+            data = response.json()
+
+    except httpx.HTTPStatusError:
+        raise HTTPException(
+            status_code=502,
+            detail="Weather provider returned an error for this date range",
+        )
+    except httpx.RequestError:
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to connect to the weather provider",
+        )
+    except ValueError:
+        raise HTTPException(
+            status_code=502,
+            detail="Weather provider returned an invalid response",
+        )
+
+    if not isinstance(data, dict):
+        raise HTTPException(
+            status_code=502,
+            detail="Weather provider returned an unexpected response format",
+        )
+
+    hourly = data.get("hourly")
+    if not isinstance(hourly, dict):
+        raise HTTPException(
+            status_code=502,
+            detail="Weather provider response is missing hourly data",
+        )
+
+    times = hourly.get("time", [])
+    if not isinstance(times, list) or not times:
+        raise HTTPException(
+            status_code=404,
+            detail="No weather data found for this date range",
+        )
+
+    temperatures = hourly.get("temperature_2m", [])
+    humidities = hourly.get("relative_humidity_2m", [])
+    pressures = hourly.get("pressure_msl", [])
+    wind_speeds = hourly.get("wind_speed_10m", [])
+
+    grouped: dict[str, dict[str, list[Optional[float]]]] = defaultdict(
+        lambda: {
+            "temperature": [],
+            "humidity": [],
+            "pressure": [],
+            "wind_speed": [],
+        }
+    )
+
+    for i, timestamp in enumerate(times):
+        if not isinstance(timestamp, str) or "T" not in timestamp:
+            continue
+
+        day = timestamp.split("T", 1)[0]
+        grouped[day]["temperature"].append(_safe_value(temperatures, i))
+        grouped[day]["humidity"].append(_safe_value(humidities, i))
+        grouped[day]["pressure"].append(_safe_value(pressures, i))
+        grouped[day]["wind_speed"].append(_safe_value(wind_speeds, i))
+
+    if not grouped:
+        raise HTTPException(
+            status_code=404,
+            detail="No valid daily weather records found for this date range",
+        )
+
+    daily_summary = []
+
+    for day in sorted(grouped.keys()):
+        metrics = grouped[day]
+        daily_summary.append({
+            "date": day,
+            "record_count": len(metrics["temperature"]),
+            "temperature_avg": _safe_average(metrics["temperature"]),
+            "humidity_avg": _safe_average(metrics["humidity"]),
+            "pressure_avg": _safe_average(metrics["pressure"]),
+            "wind_speed_avg": _safe_average(metrics["wind_speed"]),
+        })
+
+    return {
+        "success": True,
+        "selected_date": selected_date.isoformat(),
+        "date_range": {
+            "start_date": start_date.isoformat(),
+            "end_date": selected_date.isoformat(),
+            "timezone": data.get("timezone", "Asia/Kolkata"),
+        },
+        "latitude": latitude,
+        "longitude": longitude,
+        "data_source": source,
         "units": WEATHER_UNITS,
         "total_days": len(daily_summary),
         "daily_data": daily_summary,

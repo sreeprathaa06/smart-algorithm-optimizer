@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from app.services.weather_service import (
     get_daily_weather_summary,
     get_recent_weather,
+    get_weather_by_date,
 )
 
 router = APIRouter(
@@ -107,6 +108,21 @@ async def daily_weather(
     - wind_speed_avg: km/h
     """
     return await get_daily_weather_summary(latitude, longitude)
+
+
+@router.get("/by-date")
+async def weather_by_date(
+    latitude: float = Query(..., ge=-90, le=90),
+    longitude: float = Query(..., ge=-180, le=180),
+    selected_date: date = Query(..., description="Target date in YYYY-MM-DD format"),
+):
+    """
+    Fetch daily average weather data for the selected date and the preceding 6 days.
+
+    Automatically routes recent dates (within 90 days) to the Open-Meteo Forecast API
+    and older dates to the Open-Meteo Archive API. Future dates are rejected.
+    """
+    return await get_weather_by_date(latitude, longitude, selected_date, days=7)
 
 
 @router.get("/history")
