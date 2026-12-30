@@ -1,6 +1,7 @@
-
+from app.routes.dataset import router as dataset_router
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.routes.weather import router as weather_router
 
 app = FastAPI(
     title="Rain Prediction API",
@@ -16,6 +17,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"]
 )
+
+
+app.include_router(weather_router)
+app.include_router(dataset_router)
 
 
 @app.get("/")

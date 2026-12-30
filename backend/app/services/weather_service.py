@@ -1,0 +1,213 @@
+from collections import defaultdict
+from typing import Any, Optional
+
+import httpx
+from fastapi import HTTPException
+
+WEATHER_UNITS = {
+    "temperature": "°C",
+    "humidity": "%",
+    "pressure": "hPa",
+    "wind_speed": "km/h",
+}
+
+
+def validate_coordinates(latitude: float, longitude: float) -> None:
+    """Validate that latitude and longitude are within valid geographic bounds."""
+    if not -90 <= latitude <= 90:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid latitude: must be between -90 and 90",
+        )
+
+    if not -180 <= longitude <= 180:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid longitude: must be between -180 and 180",
+        )
+
+
+def _safe_value(values: Any, index: int) -> Optional[float]:
+    """Safely read a value from a list by index, returning None if missing."""
+    if not isinstance(values, list) or index >= len(values):
+        return None
+
+    value = values[index]
+    if value is None:
+        return None
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+
+    return None
+
+
+def _safe_average(values: list[Optional[float]]) -> Optional[float]:
+    """Calculate the average of non-missing numeric values, rounded to 2 decimals."""
+    valid_values = [
+        v for v in values
+        if isinstance(v, (int, float)) and not isinstance(v, bool)
+    ]
+
+    if not valid_values:
+        return None
+
+    return round(sum(valid_values) / len(valid_values), 2)
+
+
+async def get_recent_weather(latitude: float, longitude: float) -> dict:
+    """
+    Fetch 7 days of recent hourly weather data from Open-Meteo.
+    Returns temperature (°C), relative humidity (%), pressure (hPa), and wind speed (km/h).
+    """
+    validate_coordinates(latitude, longitude)
+
+    url = "https://api.open-meteo.com/v1/forecast"
+
+    params = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "hourly": (
+            "temperature_2m,"
+            "relative_humidity_2m,"
+            "pressure_msl,"
+            "wind_speed_10m"
+        ),
+        "past_days": 7,
+        "forecast_days": 0,
+        "timezone": "Asia/Kolkata",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+            data = response.json()
+
+    except httpx.HTTPStatusError:
+        raise HTTPException(
+            status_code=502,
+            detail="Weather provider returned an error",
+        )
+    except httpx.RequestError:
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to connect to the weather provider",
+        )
+    except ValueError:
+        raise HTTPException(
+            status_code=502,
+            detail="Weather provider returned an invalid response",
+        )
+
+    if not isinstance(data, dict):
+        raise HTTPException(
+            status_code=502,
+            detail="Weather provider returned an unexpected response format",
+        )
+
+    hourly = data.get("hourly")
+    if not isinstance(hourly, dict):
+        raise HTTPException(
+            status_code=502,
+            detail="Weather provider response is missing hourly data",
+        )
+
+    times = hourly.get("time", [])
+    if not isinstance(times, list) or not times:
+        raise HTTPException(
+            status_code=404,
+            detail="No weather data available",
+        )
+
+    temperatures = hourly.get("temperature_2m", [])
+    humidities = hourly.get("relative_humidity_2m", [])
+    pressures = hourly.get("pressure_msl", [])
+    wind_speeds = hourly.get("wind_speed_10m", [])
+
+    weather_records = []
+
+    for i, timestamp in enumerate(times):
+        if not isinstance(timestamp, str) or not timestamp.strip():
+            continue
+
+        weather_records.append({
+            "time": timestamp,
+            "temperature": _safe_value(temperatures, i),
+            "humidity": _safe_value(humidities, i),
+            "pressure": _safe_value(pressures, i),
+            "wind_speed": _safe_value(wind_speeds, i),
+        })
+
+    if not weather_records:
+        raise HTTPException(
+            status_code=404,
+            detail="No valid weather records available",
+        )
+
+    return {
+        "success": True,
+        "latitude": latitude,
+        "longitude": longitude,
+        "units": WEATHER_UNITS,
+        "total_records": len(weather_records),
+        "weather_data": weather_records,
+    }
+
+
+async def get_daily_weather_summary(latitude: float, longitude: float) -> dict:
+    """
+    Reuse recent hourly weather data and summarize it into daily averages.
+    Missing hourly values are safely ignored; if a day has no valid values
+    for a metric, that metric's average is returned as null.
+    """
+    recent = await get_recent_weather(latitude, longitude)
+    hourly_records = recent.get("weather_data", [])
+
+    grouped: dict[str, dict[str, list[Optional[float]]]] = defaultdict(
+        lambda: {
+            "temperature": [],
+            "humidity": [],
+            "pressure": [],
+            "wind_speed": [],
+        }
+    )
+
+    for record in hourly_records:
+        timestamp = record.get("time")
+        if not isinstance(timestamp, str) or "T" not in timestamp:
+            continue
+
+        day = timestamp.split("T", 1)[0]
+        grouped[day]["temperature"].append(record.get("temperature"))
+        grouped[day]["humidity"].append(record.get("humidity"))
+        grouped[day]["pressure"].append(record.get("pressure"))
+        grouped[day]["wind_speed"].append(record.get("wind_speed"))
+
+    if not grouped:
+        raise HTTPException(
+            status_code=404,
+            detail="No daily weather summary available",
+        )
+
+    daily_summary = []
+
+    for day in sorted(grouped.keys()):
+        metrics = grouped[day]
+        daily_summary.append({
+            "date": day,
+            "record_count": len(metrics["temperature"]),
+            "temperature_avg": _safe_average(metrics["temperature"]),
+            "humidity_avg": _safe_average(metrics["humidity"]),
+            "pressure_avg": _safe_average(metrics["pressure"]),
+            "wind_speed_avg": _safe_average(metrics["wind_speed"]),
+        })
+
+    return {
+        "success": True,
+        "latitude": latitude,
+        "longitude": longitude,
+        "units": WEATHER_UNITS,
+        "total_days": len(daily_summary),
+        "daily_data": daily_summary,
+    }
