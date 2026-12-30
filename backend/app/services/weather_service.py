@@ -243,28 +243,47 @@ async def get_weather_by_date(
 
     start_date = selected_date - timedelta(days=days - 1)
 
-    if selected_date >= today - timedelta(days=90):
+    if selected_date >= today - timedelta(days=7):
         url = "https://api.open-meteo.com/v1/forecast"
         source = "forecast_api"
+        params = {
+            "latitude": latitude,
+            "longitude": longitude,
+            "hourly": (
+                "temperature_2m,"
+                "relative_humidity_2m,"
+                "surface_pressure,"
+                "wind_speed_10m"
+            ),
+            "past_days": 7,
+            "forecast_days": 1,
+            "temperature_unit": "celsius",
+            "wind_speed_unit": "kmh",
+            "timezone": "Asia/Kolkata",
+        }
     else:
-        url = "https://archive-api.open-meteo.com/v1/archive"
-        source = "historical_weather_api"
+        if selected_date >= today - timedelta(days=90):
+            url = "https://api.open-meteo.com/v1/forecast"
+            source = "forecast_api"
+        else:
+            url = "https://archive-api.open-meteo.com/v1/archive"
+            source = "historical_weather_api"
 
-    params = {
-        "latitude": latitude,
-        "longitude": longitude,
-        "start_date": start_date.isoformat(),
-        "end_date": selected_date.isoformat(),
-        "hourly": (
-            "temperature_2m,"
-            "relative_humidity_2m,"
-            "pressure_msl,"
-            "wind_speed_10m"
-        ),
-        "temperature_unit": "celsius",
-        "wind_speed_unit": "kmh",
-        "timezone": "Asia/Kolkata",
-    }
+        params = {
+            "latitude": latitude,
+            "longitude": longitude,
+            "start_date": start_date.isoformat(),
+            "end_date": selected_date.isoformat(),
+            "hourly": (
+                "temperature_2m,"
+                "relative_humidity_2m,"
+                "surface_pressure,"
+                "wind_speed_10m"
+            ),
+            "temperature_unit": "celsius",
+            "wind_speed_unit": "kmh",
+            "timezone": "Asia/Kolkata",
+        }
 
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
@@ -287,12 +306,13 @@ async def get_weather_by_date(
         )
     except httpx.HTTPStatusError as exc:
         logger.warning(
-            "Open-Meteo HTTP error (%s) status=%s url=%s start_date=%s end_date=%s",
+            "Open-Meteo HTTP error (%s) status=%s url=%s start_date=%s end_date=%s body=%s",
             source,
             exc.response.status_code,
             url,
             start_date.isoformat(),
             selected_date.isoformat(),
+            exc.response.text[:500],
         )
         raise HTTPException(
             status_code=502,
@@ -346,7 +366,7 @@ async def get_weather_by_date(
 
     temperatures = hourly.get("temperature_2m", [])
     humidities = hourly.get("relative_humidity_2m", [])
-    pressures = hourly.get("pressure_msl", [])
+    pressures = hourly.get("surface_pressure") or hourly.get("pressure_msl", [])
     wind_speeds = hourly.get("wind_speed_10m", [])
 
     grouped: dict[str, dict[str, list[Optional[float]]]] = defaultdict(
@@ -358,11 +378,16 @@ async def get_weather_by_date(
         }
     )
 
+    start_iso = start_date.isoformat()
+    end_iso = selected_date.isoformat()
+
     for i, timestamp in enumerate(times):
         if not isinstance(timestamp, str) or "T" not in timestamp:
             continue
 
         day = timestamp.split("T", 1)[0]
+        if not (start_iso <= day <= end_iso):
+            continue
         grouped[day]["temperature"].append(_safe_value(temperatures, i))
         grouped[day]["humidity"].append(_safe_value(humidities, i))
         grouped[day]["pressure"].append(_safe_value(pressures, i))
