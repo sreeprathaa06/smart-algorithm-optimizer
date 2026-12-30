@@ -1,10 +1,13 @@
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+import logging
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException
+
+logger = logging.getLogger(__name__)
 
 WEATHER_UNITS = {
     "temperature": "°C",
@@ -269,17 +272,53 @@ async def get_weather_by_date(
             response.raise_for_status()
             data = response.json()
 
-    except httpx.HTTPStatusError:
+    except httpx.TimeoutException as exc:
+        logger.warning(
+            "Open-Meteo timeout (%s) url=%s start_date=%s end_date=%s: %s",
+            source,
+            url,
+            start_date.isoformat(),
+            selected_date.isoformat(),
+            exc,
+        )
+        raise HTTPException(
+            status_code=504,
+            detail="Weather provider timed out. Please try again.",
+        )
+    except httpx.HTTPStatusError as exc:
+        logger.warning(
+            "Open-Meteo HTTP error (%s) status=%s url=%s start_date=%s end_date=%s",
+            source,
+            exc.response.status_code,
+            url,
+            start_date.isoformat(),
+            selected_date.isoformat(),
+        )
         raise HTTPException(
             status_code=502,
             detail="Weather provider returned an error for this date range",
         )
-    except httpx.RequestError:
+    except httpx.RequestError as exc:
+        logger.warning(
+            "Open-Meteo request error (%s) type=%s url=%s start_date=%s end_date=%s: %s",
+            source,
+            type(exc).__name__,
+            url,
+            start_date.isoformat(),
+            selected_date.isoformat(),
+            exc,
+        )
         raise HTTPException(
             status_code=503,
             detail="Unable to connect to the weather provider",
         )
-    except ValueError:
+    except ValueError as exc:
+        logger.warning(
+            "Open-Meteo invalid JSON (%s) url=%s: %s",
+            source,
+            url,
+            exc,
+        )
         raise HTTPException(
             status_code=502,
             detail="Weather provider returned an invalid response",
