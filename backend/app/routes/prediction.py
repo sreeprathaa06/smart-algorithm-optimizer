@@ -1,41 +1,53 @@
-from typing import Any
+from fastapi import APIRouter, HTTPException
 
-from fastapi import APIRouter, Body
-
-from app.services.prediction_service import (
-    get_prediction_status,
-    request_rain_prediction,
+from app.ml.ml_service import (
+    ModelNotIntegratedError,
+    ModelPredictionError,
+    get_ml_status,
+    is_rain_model_loaded,
+    predict_rain_tomorrow,
 )
+from app.schemas.prediction import RainPredictionRequest, RainPredictionResponse
 
 router = APIRouter(
-    prefix="/api/prediction",
+    prefix="/api",
     tags=["Prediction"],
 )
 
 
-@router.get("/status")
+@router.get("/prediction/status")
 def prediction_status():
-    """
-    Check whether the Random Forest rain prediction model and the separate
-    K-Means weather-pattern clustering model have been integrated.
-    """
-    return get_prediction_status()
+    """Check whether the Random Forest rain model loaded successfully."""
+    return {
+        "success": True,
+        "ready": is_rain_model_loaded(),
+        "models": get_ml_status(),
+    }
 
 
 @router.post(
-    "/rain-tomorrow",
+    "/predict",
+    response_model=RainPredictionResponse,
     responses={
-        503: {
-            "description": "ML model is not yet integrated; awaiting model contract."
-        }
+        503: {"description": "Model not loaded or unavailable."},
+        500: {"description": "Unexpected prediction error."},
     },
 )
-def predict_rain(payload: dict[str, Any] = Body(default_factory=dict)):
+def predict_rain(payload: RainPredictionRequest):
     """
-    Reserved endpoint for predicting whether it will rain tomorrow (YES/NO).
+    Predict rain (YES / NO) using the loaded Random Forest pipeline.
 
-    Returns HTTP 503 until the ML teammate supplies the finalized Random Forest
-    artifact, feature order, preprocessing pipeline, and class mapping.
-    Never returns dummy predictions or uses future actual weather as input.
+    Exact input feature order preserved:
+    Humidity, Pressure, Temperature, WindSpeed.
     """
-    return request_rain_prediction(payload)
+    try:
+        return predict_rain_tomorrow(
+            humidity=payload.Humidity,
+            pressure=payload.Pressure,
+            temperature=payload.Temperature,
+            wind_speed=payload.WindSpeed,
+        )
+    except ModelNotIntegratedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ModelPredictionError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
