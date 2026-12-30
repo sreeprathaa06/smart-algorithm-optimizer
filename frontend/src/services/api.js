@@ -45,6 +45,11 @@ export async function getWeatherByDate({ latitude, longitude, selectedDate }) {
     });
     return response.data;
   } catch (error) {
+    if (error.response?.status === 429) {
+      throw new Error(
+        "Weather service is temporarily busy. Please try again in a few minutes."
+      );
+    }
     throw new Error(extractErrorMessage(error, "Unable to fetch weather details."));
   }
 }

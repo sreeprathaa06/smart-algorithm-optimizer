@@ -11,8 +11,8 @@ from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
-# Simple in-memory TTL cache to reduce duplicate Open-Meteo calls (15 minutes)
-CACHE_TTL_SECONDS = 900
+# Simple in-memory TTL cache to reduce duplicate Open-Meteo calls (30 minutes)
+CACHE_TTL_SECONDS = 1800
 _weather_cache: dict[tuple[float, float, str, int], tuple[float, dict]] = {}
 MAX_RETRIES = 2
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
