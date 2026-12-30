@@ -1,6 +1,8 @@
+import asyncio
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 import logging
+import time
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -8,6 +10,70 @@ import httpx
 from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
+
+# Simple in-memory TTL cache to reduce duplicate Open-Meteo calls (15 minutes)
+CACHE_TTL_SECONDS = 900
+_weather_cache: dict[tuple[float, float, str, int], tuple[float, dict]] = {}
+MAX_RETRIES = 2
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+def _parse_retry_after(header_value: Optional[str]) -> Optional[float]:
+    """Parse numeric Retry-After header (seconds), capped to keep requests responsive."""
+    if not header_value:
+        return None
+    try:
+        seconds = float(header_value.strip())
+        if seconds < 0:
+            return None
+        return min(seconds, 5.0)
+    except ValueError:
+        return None
+
+
+async def _fetch_open_meteo_with_retry(
+    url: str,
+    params: dict[str, Any],
+    source: str,
+) -> dict[str, Any]:
+    """Fetch Open-Meteo JSON with limited retries and exponential backoff on 429/5xx."""
+    last_exc: Optional[Exception] = None
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        for attempt in range(MAX_RETRIES + 1):
+            logger.info(
+                "Calling Open-Meteo (%s) attempt=%d/%d url=%s",
+                source,
+                attempt + 1,
+                MAX_RETRIES + 1,
+                url,
+            )
+            response = await client.get(url, params=params)
+            logger.info(
+                "Open-Meteo responded (%s) status=%s url=%s",
+                source,
+                response.status_code,
+                response.url,
+            )
+
+            if response.status_code in RETRYABLE_STATUS_CODES and attempt < MAX_RETRIES:
+                retry_after = _parse_retry_after(response.headers.get("Retry-After"))
+                delay = retry_after if retry_after is not None else float(2 ** attempt)
+                logger.warning(
+                    "Retryable Open-Meteo status=%s (%s); sleeping %.1fs before retry",
+                    response.status_code,
+                    source,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+                continue
+
+            response.raise_for_status()
+            return response.json()
+
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("Open-Meteo request failed unexpectedly")
 
 WEATHER_UNITS = {
     "temperature": "°C",
@@ -242,6 +308,11 @@ async def get_weather_by_date(
         )
 
     start_date = selected_date - timedelta(days=days - 1)
+    cache_key = (round(latitude, 4), round(longitude, 4), selected_date.isoformat(), days)
+    cached = _weather_cache.get(cache_key)
+    if cached and (time.monotonic() - cached[0]) < CACHE_TTL_SECONDS:
+        logger.info("Returning cached weather data for key=%s", cache_key)
+        return cached[1]
 
     if selected_date >= today - timedelta(days=7):
         url = "https://api.open-meteo.com/v1/forecast"
@@ -286,22 +357,7 @@ async def get_weather_by_date(
         }
 
     try:
-        logger.info(
-            "Calling Open-Meteo (%s) url=%s params=%s",
-            source,
-            url,
-            params,
-        )
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            response = await client.get(url, params=params)
-            logger.info(
-                "Open-Meteo responded (%s) status=%s url=%s",
-                source,
-                response.status_code,
-                response.url,
-            )
-            response.raise_for_status()
-            data = response.json()
+        data = await _fetch_open_meteo_with_retry(url, params, source)
 
     except httpx.TimeoutException as exc:
         logger.warning(
@@ -427,7 +483,7 @@ async def get_weather_by_date(
             "wind_speed_avg": _safe_average(metrics["wind_speed"]),
         })
 
-    return {
+    result = {
         "success": True,
         "selected_date": selected_date.isoformat(),
         "date_range": {
@@ -442,3 +498,5 @@ async def get_weather_by_date(
         "total_days": len(daily_summary),
         "daily_data": daily_summary,
     }
+    _weather_cache[cache_key] = (time.monotonic(), result)
+    return result
