@@ -286,8 +286,20 @@ async def get_weather_by_date(
         }
 
     try:
+        logger.info(
+            "Calling Open-Meteo (%s) url=%s params=%s",
+            source,
+            url,
+            params,
+        )
         async with httpx.AsyncClient(timeout=20.0) as client:
             response = await client.get(url, params=params)
+            logger.info(
+                "Open-Meteo responded (%s) status=%s url=%s",
+                source,
+                response.status_code,
+                response.url,
+            )
             response.raise_for_status()
             data = response.json()
 
@@ -306,17 +318,20 @@ async def get_weather_by_date(
         )
     except httpx.HTTPStatusError as exc:
         logger.warning(
-            "Open-Meteo HTTP error (%s) status=%s url=%s start_date=%s end_date=%s body=%s",
+            "Open-Meteo HTTP error (%s) status=%s url=%s body=%s",
             source,
             exc.response.status_code,
-            url,
-            start_date.isoformat(),
-            selected_date.isoformat(),
+            exc.request.url,
             exc.response.text[:500],
         )
+        if exc.response.status_code == 429:
+            raise HTTPException(
+                status_code=429,
+                detail="Weather provider rate limit reached. Please try again shortly.",
+            )
         raise HTTPException(
             status_code=502,
-            detail="Weather provider returned an error for this date range",
+            detail=f"Weather provider returned HTTP {exc.response.status_code} for this date range",
         )
     except httpx.RequestError as exc:
         logger.warning(

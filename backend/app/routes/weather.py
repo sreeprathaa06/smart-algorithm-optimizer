@@ -1,8 +1,11 @@
 from datetime import date, datetime, timedelta
+import logging
 from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
+
+logger = logging.getLogger(__name__)
 
 from app.services.weather_service import (
     get_daily_weather_summary,
@@ -122,7 +125,22 @@ async def weather_by_date(
     Automatically routes recent dates (within 90 days) to the Open-Meteo Forecast API
     and older dates to the Open-Meteo Archive API. Future dates are rejected.
     """
-    return await get_weather_by_date(latitude, longitude, selected_date, days=7)
+    logger.info(
+        "GET /api/weather/by-date latitude=%s longitude=%s selected_date=%s",
+        latitude,
+        longitude,
+        selected_date.isoformat(),
+    )
+    try:
+        return await get_weather_by_date(latitude, longitude, selected_date, days=7)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Unhandled error in /api/weather/by-date")
+        raise HTTPException(
+            status_code=500,
+            detail="Internal server error while fetching weather data",
+        )
 
 
 @router.get("/history")

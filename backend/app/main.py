@@ -1,8 +1,14 @@
 from contextlib import asynccontextmanager
+import logging
 import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
 
 from app.ml.ml_service import is_rain_model_loaded, load_rain_model
 from app.routes.dataset import router as dataset_router
